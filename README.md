@@ -132,7 +132,7 @@ terraform -chdir=terraform validate
 | `GET` | `/swagger-ui/` | Anonymous | Swagger UI |
 | `GET` | `/api-docs/openapi.json` | Anonymous | OpenAPI 3 document |
 
-Errors use `application/problem+json`:
+Application errors use `application/problem+json`:
 
 ```json
 {
@@ -199,7 +199,7 @@ The Container App runs with `min_replicas = 0`, so it scales to zero when idle. 
 ## CI/CD
 
 - **CI** runs on pushes and pull requests: formatting, Clippy with warnings as errors, and the integration test suite.
-- **Deploy** runs on pushes to `main` and manual dispatch: Azure OIDC login, Terraform init/apply, `az acr build`, a full Terraform apply with the commit SHA as the image tag, and smoke tests.
+- **Deploy** runs on pushes to `main` and manual dispatch: Azure OIDC login, Terraform init, a targeted ACR apply, `az acr build`, a full Terraform apply with the commit SHA as the image tag, and smoke tests.
 
 The deploy workflow uses `azure/login@v3` and these repository variables:
 
