@@ -11,7 +11,10 @@ terraform/*.tfstate
 terraform/*.tfstate.*
 terraform/terraform.tfvars
 terraform/backend.hcl
+terraform/backend.ci.hcl
+terraform/state.generated.json
 terraform/entra.generated.json
+infra/entra/entra.generated.json
 
 # Local tooling
 .idea/

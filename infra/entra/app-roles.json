@@ -1,0 +1,18 @@
+[
+  {
+    "allowedMemberTypes": ["Application"],
+    "description": "Read sample orders and the caller's identity claims.",
+    "displayName": "Read API",
+    "id": "a19638ac-5cb3-4b76-a075-361abe8f1cc3",
+    "isEnabled": true,
+    "value": "Api.Read"
+  },
+  {
+    "allowedMemberTypes": ["Application"],
+    "description": "Access the admin-only sample endpoint.",
+    "displayName": "Admin API",
+    "id": "5ae87da4-0825-49a6-bffe-2c04b756e4b8",
+    "isEnabled": true,
+    "value": "Api.Admin"
+  }
+]

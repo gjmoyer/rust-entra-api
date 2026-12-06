@@ -2,7 +2,7 @@ use axum::{Json, extract::Path, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::error::ApiError;
+use crate::{auth::AuthorizedUser, error::ApiError};
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct Order {
@@ -58,11 +58,14 @@ fn sample_orders() -> Vec<Order> {
     get,
     path = "/api/v1/orders",
     tag = "orders",
+    security(("bearer_auth" = [])),
     responses(
-        (status = 200, description = "Sample orders", body = [Order])
+        (status = 200, description = "Sample orders", body = [Order]),
+        (status = 401, description = "Missing or invalid bearer token", body = crate::error::ProblemDetails),
+        (status = 403, description = "Token does not contain the required role", body = crate::error::ProblemDetails)
     )
 )]
-pub async fn list_orders() -> Json<Vec<Order>> {
+pub async fn list_orders(_user: AuthorizedUser) -> Json<Vec<Order>> {
     Json(sample_orders())
 }
 
@@ -70,15 +73,21 @@ pub async fn list_orders() -> Json<Vec<Order>> {
     get,
     path = "/api/v1/orders/{id}",
     tag = "orders",
+    security(("bearer_auth" = [])),
     params(
         ("id" = u32, Path, description = "Order identifier")
     ),
     responses(
         (status = 200, description = "Order found", body = Order),
+        (status = 401, description = "Missing or invalid bearer token", body = crate::error::ProblemDetails),
+        (status = 403, description = "Token does not contain the required role", body = crate::error::ProblemDetails),
         (status = 404, description = "Order not found", body = crate::error::ProblemDetails)
     )
 )]
-pub async fn get_order(Path(id): Path<u32>) -> Result<Json<Order>, ApiError> {
+pub async fn get_order(
+    _user: AuthorizedUser,
+    Path(id): Path<u32>,
+) -> Result<Json<Order>, ApiError> {
     sample_orders()
         .into_iter()
         .find(|order| order.id == id)
@@ -90,13 +99,17 @@ pub async fn get_order(Path(id): Path<u32>) -> Result<Json<Order>, ApiError> {
     post,
     path = "/api/v1/orders",
     tag = "orders",
+    security(("bearer_auth" = [])),
     request_body = CreateOrder,
     responses(
         (status = 201, description = "Order created", body = Order),
-        (status = 400, description = "Invalid request", body = crate::error::ProblemDetails)
+        (status = 400, description = "Invalid request", body = crate::error::ProblemDetails),
+        (status = 401, description = "Missing or invalid bearer token", body = crate::error::ProblemDetails),
+        (status = 403, description = "Token does not contain the required role", body = crate::error::ProblemDetails)
     )
 )]
 pub async fn create_order(
+    _user: AuthorizedUser,
     Json(input): Json<CreateOrder>,
 ) -> Result<(StatusCode, Json<Order>), ApiError> {
     let customer = input.customer.trim();

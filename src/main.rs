@@ -4,7 +4,7 @@ use tokio::net::TcpListener;
 use tracing::info;
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 
-use rust_entra_api::{config::Config, routes::router};
+use rust_entra_api::{auth::JwtValidator, config::Config, routes::router, state::AppState};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -28,9 +28,10 @@ async fn main() -> ExitCode {
         }
     };
 
+    let validator = JwtValidator::new(config.auth);
     info!(addr = %config.bind_addr, "starting rust-entra-api");
 
-    if let Err(error) = axum::serve(listener, router())
+    if let Err(error) = axum::serve(listener, router(AppState::new(validator)))
         .with_graceful_shutdown(shutdown_signal())
         .await
     {

@@ -15,16 +15,20 @@ use utoipa::{
     ),
     paths(
         crate::routes::health::healthz,
+        crate::routes::identity::me,
         crate::routes::orders::list_orders,
         crate::routes::orders::get_order,
         crate::routes::orders::create_order,
+        crate::routes::admin::admin_summary,
     ),
     components(schemas(
         crate::error::ProblemDetails,
         crate::routes::health::HealthResponse,
+        crate::routes::identity::MeResponse,
         crate::routes::orders::CreateOrder,
         crate::routes::orders::Order,
         crate::routes::orders::OrderStatus,
+        crate::routes::admin::AdminSummary,
     )),
     modifiers(&SecurityAddon)
 )]

@@ -6,6 +6,7 @@ target
 .env.*
 .azure-demo
 terraform
+infra
 scripts
 docs
 README.md

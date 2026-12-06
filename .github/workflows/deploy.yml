@@ -1,0 +1,130 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-main
+  cancel-in-progress: false
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  ARM_USE_OIDC: "true"
+  ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+  ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+  TF_VAR_tenant_id: ${{ vars.AZURE_TENANT_ID }}
+  TF_VAR_api_client_id: ${{ vars.AZURE_API_CLIENT_ID }}
+  TF_VAR_deploy_principal_id: ${{ vars.AZURE_DEPLOY_PRINCIPAL_ID }}
+  TF_VAR_state_storage_account_id: /subscriptions/${{ vars.AZURE_SUBSCRIPTION_ID }}/resourceGroups/${{ vars.TF_STATE_RESOURCE_GROUP }}/providers/Microsoft.Storage/storageAccounts/${{ vars.TF_STATE_STORAGE_ACCOUNT }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --all-features --locked
+
+      - name: Azure login
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+
+      - name: Configure Terraform backend
+        run: |
+          cat > terraform/backend.ci.hcl <<EOF
+          resource_group_name  = "${{ vars.TF_STATE_RESOURCE_GROUP }}"
+          storage_account_name = "${{ vars.TF_STATE_STORAGE_ACCOUNT }}"
+          container_name       = "tfstate"
+          key                  = "rust-entra-api.tfstate"
+          use_azuread_auth     = true
+          use_oidc             = true
+          EOF
+
+      - name: Terraform init
+        run: terraform -chdir=terraform init -input=false -backend-config=backend.ci.hcl
+
+      - name: Create the registry first
+        run: terraform -chdir=terraform apply -auto-approve -target=azurerm_container_registry.main
+
+      - name: Build and push the image
+        run: |
+          ACR_NAME="$(terraform -chdir=terraform output -raw acr_name)"
+          az acr build \
+            --registry "$ACR_NAME" \
+            --image "rust-entra-api:${GITHUB_SHA}" \
+            .
+
+      - name: Terraform apply
+        run: terraform -chdir=terraform apply -auto-approve -var "image_tag=${GITHUB_SHA}"
+
+      - name: Smoke test
+        run: |
+          API_URL="$(terraform -chdir=terraform output -raw api_base_url)"
+
+          ready=false
+          for attempt in $(seq 1 30); do
+            if curl -fsS "$API_URL/healthz" >/dev/null; then
+              ready=true
+              break
+            fi
+            sleep 10
+          done
+          if [ "$ready" != "true" ]; then
+            echo "API did not become healthy at $API_URL" >&2
+            exit 1
+          fi
+
+          curl -fsS "$API_URL/healthz"
+          echo
+
+          status="$(curl -s -o /dev/null -w '%{http_code}' "$API_URL/api/v1/orders")"
+          if [ "$status" != "401" ]; then
+            echo "expected 401 without a token, got $status" >&2
+            exit 1
+          fi
+
+          TOKEN="$(az account get-access-token \
+            --resource "api://${{ vars.AZURE_API_CLIENT_ID }}" \
+            --query accessToken -o tsv)"
+          curl -fsS -H "Authorization: Bearer $TOKEN" "$API_URL/api/v1/orders" \
+            | jq -e 'length == 3' >/dev/null
+          curl -fsS -H "Authorization: Bearer $TOKEN" "$API_URL/api/v1/me" \
+            | jq -e '.roles | index("Api.Read")' >/dev/null
+
+          admin_status="$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $TOKEN" "$API_URL/api/v1/admin/summary")"
+          if [ "$admin_status" != "403" ]; then
+            echo "expected 403 for the admin route, got $admin_status" >&2
+            exit 1
+          fi
+
+          echo "API URL: $API_URL"
