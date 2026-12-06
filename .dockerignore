@@ -1,0 +1,13 @@
+target
+.git
+.gitignore
+.github
+.env
+.env.*
+.azure-demo
+terraform
+scripts
+docs
+README.md
+LICENSE
+.DS_Store

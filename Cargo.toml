@@ -1,0 +1,30 @@
+[package]
+name = "rust-entra-api"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "A Rust + Axum API secured with Microsoft Entra ID and deployed to Azure Container Apps"
+license = "MIT"
+repository = "https://github.com/gjmoyer/rust-entra-api"
+publish = false
+
+[dependencies]
+axum = "0.8"
+dotenvy = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal"] }
+tower-http = { version = "0.7", features = ["request-id", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+utoipa = { version = "6", features = ["axum_extras"] }
+utoipa-swagger-ui = { version = "10", features = ["axum"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+lto = "thin"
+strip = true
