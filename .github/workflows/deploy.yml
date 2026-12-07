@@ -32,6 +32,7 @@ env:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
 
@@ -128,6 +129,16 @@ jobs:
             -H "Authorization: Bearer $TOKEN" "$API_URL/api/v1/admin/summary")"
           if [ "$admin_status" != "403" ]; then
             echo "expected 403 for the admin route, got $admin_status" >&2
+            exit 1
+          fi
+
+          write_status="$(curl -s -o /dev/null -w '%{http_code}' \
+            -X POST -H "Authorization: Bearer $TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{"customer":"Acme","item":"Rust mug","quantity":1}' \
+            "$API_URL/api/v1/orders")"
+          if [ "$write_status" != "403" ]; then
+            echo "expected 403 for a read-only token on POST /orders, got $write_status" >&2
             exit 1
           fi
 

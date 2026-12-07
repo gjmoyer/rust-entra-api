@@ -5,7 +5,7 @@
 
 A small, production-minded Rust API that answers a question I had as a .NET developer: **what does a typical ASP.NET Core API look like when it is built in Rust and deployed to Azure?**
 
-The API uses Axum, returns RFC 9457 problem details, publishes an OpenAPI document, and is secured with Microsoft Entra ID using OAuth 2.0 client credentials and application app roles. The Azure workload is provisioned with Terraform and deployed by GitHub Actions using OIDC, so there are no stored Azure credentials.
+The API uses Axum, returns RFC 9457 problem details for application errors, publishes an OpenAPI document, and is secured with Microsoft Entra ID using OAuth 2.0 client credentials and application app roles. The Azure workload is provisioned with Terraform and deployed by GitHub Actions using OIDC, so there are no stored Azure credentials.
 
 **Live demo:** [Swagger UI](https://ca-rustentraapi-dev.blackocean-d6162f2c.eastus2.azurecontainerapps.io/swagger-ui/) ·
 [OpenAPI](https://ca-rustentraapi-dev.blackocean-d6162f2c.eastus2.azurecontainerapps.io/api-docs/openapi.json) ·
@@ -16,11 +16,11 @@ The API uses Axum, returns RFC 9457 problem details, publishes an OpenAPI docume
 ## What it demonstrates
 
 - **Rust web API:** Axum, typed extractors, graceful shutdown, request IDs, and structured logs.
-- **Entra ID auth:** RS256 JWT validation against tenant JWKS, app-role authorization, and correct `401`/`403` behavior.
+- **Entra ID auth:** RS256 JWT validation against tenant JWKS, app-role authorization, `401`/`403` responses, and `503` when signing keys are unavailable.
 - **Azure hosting:** Azure Container Apps with scale-to-zero, ACR image pulls through a user-assigned managed identity.
-- **Infrastructure as code:** Terraform with remote state in Azure Storage, plus idempotent Azure CLI scripts for Entra objects.
+- **Infrastructure as code:** Terraform with remote state in Azure Storage, plus re-runnable Azure CLI scripts for Entra objects.
 - **CI/CD:** GitHub Actions with OIDC federation, no stored Azure secrets, and authenticated post-deploy smoke tests.
-- **Tests:** 14 integration tests covering token validation, roles, audience/issuer checks, and API behavior.
+- **Tests:** 17 integration tests covering token validation, roles, audience/issuer checks, JWKS failures, and API behavior.
 
 ## Architecture
 
@@ -32,7 +32,7 @@ flowchart LR
     end
 
     subgraph Entra["Microsoft Entra ID"]
-        APIAPP[API app registration<br/>Api.Read / Api.Admin]
+        APIAPP[API app registration<br/>Api.Read / Api.Write / Api.Admin]
         CLIENT[Demo client app<br/>client credentials]
         DEPLOYAPP[Deploy app<br/>GitHub federated credential]
     end
@@ -81,11 +81,11 @@ az login
 
 What each step does:
 
-1. **`infra/entra/setup.sh`** creates the API, demo client, and GitHub deployment app registrations; defines the `Api.Read` and `Api.Admin` app roles; assigns roles; creates the GitHub federated credentials; and writes `.env.local` plus `infra/entra/entra.generated.json`.
+1. **`infra/entra/setup.sh`** creates the API, demo client, and GitHub deployment app registrations; defines the `Api.Read`, `Api.Write`, and `Api.Admin` app roles; assigns roles; creates the GitHub federated credentials; and writes `.env.local` plus `infra/entra/entra.generated.json`.
 2. **`infra/azure/bootstrap-state.sh`** creates the Terraform state resource group, storage account, and container, then writes `terraform/backend.hcl` and `terraform/state.generated.json`.
 3. **`infra/azure/deploy.sh`** initializes the remote backend, creates the ACR first, builds the image with `az acr build`, and applies the rest of the Terraform stack.
 
-The generated files contain local identifiers and a demo client secret. They are gitignored and are not stored in Terraform state or GitHub. Re-running the Entra setup is idempotent; set `ROTATE_CLIENT_SECRET=1` when you want a new local client secret.
+The generated files contain local identifiers and a demo client secret. They are gitignored and are not stored in Terraform state or GitHub. Re-running the Entra setup reuses the existing app registrations by display name; set `ROTATE_CLIENT_SECRET=1` when you want a new local client secret.
 
 ## Run locally
 
@@ -126,7 +126,7 @@ terraform -chdir=terraform validate
 | `GET` | `/healthz` | Anonymous | Liveness and version information |
 | `GET` | `/api/v1/orders` | `Api.Read` | Hard-coded sample orders |
 | `GET` | `/api/v1/orders/{id}` | `Api.Read` | One sample order or a `404` problem |
-| `POST` | `/api/v1/orders` | `Api.Read` | Validates and echoes a sample order |
+| `POST` | `/api/v1/orders` | `Api.Write` | Validates and echoes a sample order |
 | `GET` | `/api/v1/me` | Valid token | Validated token claims |
 | `GET` | `/api/v1/admin/summary` | `Api.Admin` | Admin-only sample summary |
 | `GET` | `/swagger-ui/` | Anonymous | Swagger UI |
@@ -143,23 +143,23 @@ Application errors use `application/problem+json`:
 }
 ```
 
-A missing, malformed, expired, or wrong-audience token returns `401` with a `WWW-Authenticate` challenge. A valid token without the required app role returns `403`.
+A missing, malformed, expired, or wrong-audience token returns `401` with a `WWW-Authenticate` challenge. A valid token without the required app role returns `403`. If the tenant JWKS endpoint cannot be reached, the API returns `503` with `Retry-After` instead of misreporting a dependency outage as an authentication failure.
 
 ## Authentication model
 
 The setup uses three app registrations:
 
-- **API app registration** with `Api.Read` and `Api.Admin` application app roles and an App ID URI of `api://<api-client-id>`.
-- **Demo client app registration** with a client secret and the `Api.Read` role assigned. The local `get-token.sh` script uses it to request an app-only token.
+- **API app registration** with `Api.Read`, `Api.Write`, and `Api.Admin` application app roles and an App ID URI of `api://<api-client-id>`.
+- **Demo client app registration** with a client secret and the `Api.Read` and `Api.Write` roles assigned. The local `get-token.sh` script uses it to request an app-only token.
 - **Deployment app registration** with GitHub federated credentials, `Api.Read`, and scoped Azure role assignments. GitHub Actions uses it instead of a stored client secret.
 
 The Rust validator:
 
-- verifies the RS256 signature using the tenant's cached JWKS, refreshing on an unknown key ID;
+- verifies the RS256 signature using the tenant's cached JWKS, with rate-limited refresh for unknown key IDs;
 - accepts the tenant's v1 and v2 issuers;
 - accepts both audience spellings (`<api-client-id>` and `api://<api-client-id>`);
 - checks the tenant ID, expiry, and not-before claims;
-- requires `Api.Read` for the order routes and `Api.Admin` for the admin route; `/api/v1/me` accepts any valid token.
+- requires `Api.Read` for the read order routes, `Api.Write` for `POST /api/v1/orders`, and `Api.Admin` for the admin route; `/api/v1/me` accepts any valid token.
 
 A decoded app-only token looks like this:
 
@@ -183,7 +183,7 @@ Terraform owns the Azure workload:
 - user-assigned managed identity and `AcrPull` assignment;
 - scoped role assignments for the GitHub deployment identity.
 
-State lives in a private Azure Storage account and uses Entra ID authentication. The deployment identity has:
+State lives in a dedicated Azure Storage account and uses Entra ID authentication. The storage account keeps Azure's default shared-key and public-network settings for this demo. The deployment identity has:
 
 | Scope | Role |
 |---|---|
@@ -194,7 +194,7 @@ State lives in a private Azure Storage account and uses Entra ID authentication.
 | Terraform state storage account | `Storage Blob Data Contributor` |
 | API app registration | `Api.Read` app role |
 
-The Container App runs with `min_replicas = 0`, so it scales to zero when idle. ACR Basic is the main recurring cost (roughly $5/month).
+The Container App runs with `min_replicas = 0`, so it scales to zero when idle. ACR Basic is the main recurring cost (roughly $5/month). The live demo has a resource-group budget that sends an alert at 80% of the $20 monthly threshold.
 
 ## CI/CD
 
@@ -228,7 +228,7 @@ gh variable set TF_STATE_RESOURCE_GROUP --body "$(jq -r .resourceGroup "$STATE")
 gh variable set TF_STATE_STORAGE_ACCOUNT --body "$(jq -r .storageAccount "$STATE")"
 ```
 
-The deployment identity has no stored secret. GitHub's OIDC token is exchanged through the app registration's federated credential, and the API smoke test uses the deployment identity's `Api.Read` assignment.
+The deployment identity has no stored secret. GitHub's OIDC token is exchanged through the app registration's federated credential, and the API smoke test uses the deployment identity's `Api.Read` assignment. The smoke test also verifies that this read-only identity gets `403` on `POST /api/v1/orders`.
 
 ## Project layout
 
@@ -240,8 +240,8 @@ src/
   error.rs         problem+json responses and auth challenges
   openapi.rs       OpenAPI document
   state.rs         shared application state
-tests/api.rs       14 integration tests with a mock JWKS endpoint
-infra/entra/       idempotent Entra app registration scripts
+tests/api.rs       17 integration tests with a mock JWKS endpoint
+infra/entra/       re-runnable Entra app registration scripts
 infra/azure/       state bootstrap and deployment scripts
 terraform/         Azure workload and remote state configuration
 .github/workflows/ CI and OIDC deployment
@@ -275,7 +275,7 @@ terraform/         Azure workload and remote state configuration
 
 ## Cost and cleanup
 
-The demo footprint is deliberately small: Container Apps scales to zero, Log Analytics has a 30-day retention, and ACR Basic is the main recurring cost (roughly $5/month).
+The demo footprint is deliberately small: Container Apps scales to zero, Log Analytics has a 30-day retention, and ACR Basic is the main recurring cost (roughly $5/month). The live demo also has a resource-group budget that alerts at 80% of $20/month so a runaway job or traffic spike does not go unnoticed.
 
 To remove everything:
 

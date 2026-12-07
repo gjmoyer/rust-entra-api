@@ -24,6 +24,7 @@ const API_CLIENT_ID: &str = "11111111-2222-3333-4444-555555555555";
 const CLIENT_ID: &str = "99999999-8888-7777-6666-555555555555";
 const TEST_KID: &str = "test-key";
 const READ_ROLE: &str = "Api.Read";
+const WRITE_ROLE: &str = "Api.Write";
 const ADMIN_ROLE: &str = "Api.Admin";
 
 // Test-only RSA key. It is intentionally public and never used outside this test binary.
@@ -89,21 +90,27 @@ async fn test_app() -> (Router, MockServer) {
         .mount(&server)
         .await;
 
-    let config = AuthConfig {
+    let app = router(AppState::new(JwtValidator::new(auth_config(format!(
+        "{}/keys",
+        server.uri()
+    )))));
+    (app, server)
+}
+
+fn auth_config(jwks_url: String) -> AuthConfig {
+    AuthConfig {
         tenant_id: TENANT_ID.to_string(),
         api_client_id: API_CLIENT_ID.to_string(),
         api_audience: format!("api://{API_CLIENT_ID}"),
         required_role: READ_ROLE.to_string(),
+        write_role: WRITE_ROLE.to_string(),
         admin_role: ADMIN_ROLE.to_string(),
-        jwks_url: format!("{}/keys", server.uri()),
+        jwks_url,
         issuers: vec![
             format!("https://sts.windows.net/{TENANT_ID}/"),
             format!("https://login.microsoftonline.com/{TENANT_ID}/v2.0"),
         ],
-    };
-
-    let app = router(AppState::new(JwtValidator::new(config)));
-    (app, server)
+    }
 }
 
 fn token(roles: &[&str]) -> String {
@@ -116,6 +123,16 @@ fn token(roles: &[&str]) -> String {
 }
 
 fn token_with(roles: &[&str], audience: &str, issuer: &str, expires_in: i64) -> String {
+    token_with_kid(TEST_KID, roles, audience, issuer, expires_in)
+}
+
+fn token_with_kid(
+    kid: &str,
+    roles: &[&str],
+    audience: &str,
+    issuer: &str,
+    expires_in: i64,
+) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -134,7 +151,7 @@ fn token_with(roles: &[&str], audience: &str, issuer: &str, expires_in: i64) -> 
     });
 
     let mut header = Header::new(Algorithm::RS256);
-    header.kid = Some(TEST_KID.to_string());
+    header.kid = Some(kid.to_string());
     encode(&header, &claims, encoding_key()).unwrap()
 }
 
@@ -241,6 +258,55 @@ async fn orders_reject_a_token_without_the_required_role() {
 }
 
 #[tokio::test]
+async fn unknown_key_ids_do_not_force_a_fetch_per_request() {
+    let (app, server) = test_app().await;
+
+    let valid = token(&[READ_ROLE]);
+    let response = get_with_token(&app, "/api/v1/orders", &valid).await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    for index in 0..5 {
+        let unknown = token_with_kid(
+            &format!("unknown-{index}"),
+            &[READ_ROLE],
+            API_CLIENT_ID,
+            &format!("https://login.microsoftonline.com/{TENANT_ID}/v2.0"),
+            3600,
+        );
+        let response = get_with_token(&app, "/api/v1/orders", &unknown).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests.len(),
+        1,
+        "unknown key IDs should be negatively cached instead of triggering a fetch per request"
+    );
+}
+
+#[tokio::test]
+async fn jwks_outage_returns_503_with_retry_after() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/keys"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+
+    let app = router(AppState::new(JwtValidator::new(auth_config(format!(
+        "{}/keys",
+        server.uri()
+    )))));
+    let token = token(&[READ_ROLE]);
+    let response = get_with_token(&app, "/api/v1/orders", &token).await;
+
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_problem_content_type(&response);
+    assert_eq!(response.headers()[header::RETRY_AFTER], "5");
+}
+
+#[tokio::test]
 async fn list_orders_returns_sample_data_for_an_authorized_token() {
     let (app, _server) = test_app().await;
     let token = token(&[READ_ROLE]);
@@ -267,9 +333,28 @@ async fn get_missing_order_returns_404_problem() {
 }
 
 #[tokio::test]
-async fn create_order_validates_quantity() {
+async fn create_order_requires_the_write_role() {
     let (app, _server) = test_app().await;
     let token = token(&[READ_ROLE]);
+    let response = post_json(
+        &app,
+        "/api/v1/orders",
+        &token,
+        r#"{"customer":"Acme","item":"Rust mug","quantity":2}"#,
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_problem_content_type(&response);
+
+    let body = json_body(response).await;
+    assert!(body["detail"].as_str().unwrap().contains(WRITE_ROLE));
+}
+
+#[tokio::test]
+async fn create_order_validates_quantity() {
+    let (app, _server) = test_app().await;
+    let token = token(&[READ_ROLE, WRITE_ROLE]);
     let response = post_json(
         &app,
         "/api/v1/orders",
@@ -289,7 +374,7 @@ async fn create_order_validates_quantity() {
 #[tokio::test]
 async fn create_order_returns_201() {
     let (app, _server) = test_app().await;
-    let token = token(&[READ_ROLE]);
+    let token = token(&[READ_ROLE, WRITE_ROLE]);
     let response = post_json(
         &app,
         "/api/v1/orders",

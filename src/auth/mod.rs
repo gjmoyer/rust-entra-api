@@ -10,7 +10,7 @@ mod extractor;
 mod jwks;
 
 pub use claims::EntraClaims;
-pub use extractor::{AuthenticatedUser, AuthorizedUser};
+pub use extractor::{AuthenticatedUser, AuthorizedUser, WriteAuthorizedUser};
 pub use jwks::JwksCache;
 
 #[derive(Clone)]
@@ -19,6 +19,7 @@ pub struct JwtValidator {
     validation: Validation,
     tenant_id: String,
     required_role: String,
+    write_role: String,
     admin_role: String,
 }
 
@@ -39,6 +40,7 @@ impl JwtValidator {
             validation,
             tenant_id: config.tenant_id,
             required_role: config.required_role,
+            write_role: config.write_role,
             admin_role: config.admin_role,
         }
     }
@@ -65,6 +67,10 @@ impl JwtValidator {
         &self.required_role
     }
 
+    pub fn write_role(&self) -> &str {
+        &self.write_role
+    }
+
     pub fn admin_role(&self) -> &str {
         &self.admin_role
     }
@@ -80,6 +86,8 @@ pub enum AuthError {
     Jwt(#[from] jsonwebtoken::errors::Error),
     #[error("failed to fetch signing keys: {0}")]
     JwksFetch(#[from] reqwest::Error),
+    #[error("signing keys are temporarily unavailable")]
+    JwksUnavailable,
     #[error("no signing key matches key id {0}")]
     UnknownKeyId(String),
     #[error("token tenant does not match this API")]
@@ -88,7 +96,17 @@ pub enum AuthError {
 
 impl From<AuthError> for ApiError {
     fn from(error: AuthError) -> Self {
-        tracing::debug!(%error, "bearer token rejected");
-        ApiError::Unauthorized("the bearer token is missing or invalid".to_string())
+        match error {
+            AuthError::JwksFetch(_) | AuthError::JwksUnavailable => {
+                tracing::warn!(%error, "signing key dependency is unavailable");
+                ApiError::ServiceUnavailable(
+                    "token validation is temporarily unavailable; retry later".to_string(),
+                )
+            }
+            _ => {
+                tracing::debug!(%error, "bearer token rejected");
+                ApiError::Unauthorized("the bearer token is missing or invalid".to_string())
+            }
+        }
     }
 }

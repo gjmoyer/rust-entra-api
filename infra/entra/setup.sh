@@ -33,6 +33,7 @@ az ad app update \
 
 API_SP_ID="$(ensure_service_principal "$API_APP_ID")"
 API_READ_ROLE_ID="$(jq -r '.[] | select(.value == "Api.Read") | .id' "$ROOT/infra/entra/app-roles.json")"
+API_WRITE_ROLE_ID="$(jq -r '.[] | select(.value == "Api.Write") | .id' "$ROOT/infra/entra/app-roles.json")"
 API_ADMIN_ROLE_ID="$(jq -r '.[] | select(.value == "Api.Admin") | .id' "$ROOT/infra/entra/app-roles.json")"
 
 # --- Client application used for local token acquisition -------------------
@@ -59,6 +60,7 @@ else
 fi
 
 ensure_app_role_assignment "$CLIENT_SP_ID" "$API_SP_ID" "$API_READ_ROLE_ID"
+ensure_app_role_assignment "$CLIENT_SP_ID" "$API_SP_ID" "$API_WRITE_ROLE_ID"
 
 # --- Deployment application used by GitHub Actions -------------------------
 
@@ -108,6 +110,7 @@ jq -n \
   --arg apiServicePrincipalId "$API_SP_ID" \
   --arg apiAudience "$API_AUDIENCE" \
   --arg apiReadRoleId "$API_READ_ROLE_ID" \
+  --arg apiWriteRoleId "$API_WRITE_ROLE_ID" \
   --arg apiAdminRoleId "$API_ADMIN_ROLE_ID" \
   --arg clientAppId "$CLIENT_APP_ID" \
   --arg clientObjectId "$CLIENT_OBJECT_ID" \
@@ -127,6 +130,7 @@ jq -n \
     apiServicePrincipalId: $apiServicePrincipalId,
     apiAudience: $apiAudience,
     apiReadRoleId: $apiReadRoleId,
+    apiWriteRoleId: $apiWriteRoleId,
     apiAdminRoleId: $apiAdminRoleId,
     clientAppId: $clientAppId,
     clientObjectId: $clientObjectId,
@@ -152,6 +156,7 @@ AZURE_TENANT_ID=$TENANT_ID
 AZURE_API_CLIENT_ID=$API_APP_ID
 AZURE_API_AUDIENCE=$API_AUDIENCE
 AZURE_REQUIRED_ROLE=Api.Read
+AZURE_WRITE_ROLE=Api.Write
 AZURE_ADMIN_ROLE=Api.Admin
 EOF
 chmod 600 "$ROOT/.env.local"

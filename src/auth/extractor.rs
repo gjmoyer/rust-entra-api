@@ -33,16 +33,33 @@ impl FromRequestParts<AppState> for AuthorizedUser {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let claims = authenticate(parts, &state.validator).await?;
-        let required_role = state.validator.required_role();
-
-        if !claims.has_role(required_role) {
-            return Err(ApiError::Forbidden(format!(
-                "the token does not contain the required role: {required_role}"
-            )));
-        }
-
+        require_role(&claims, state.validator.required_role())?;
         Ok(Self(claims))
     }
+}
+
+pub struct WriteAuthorizedUser(pub EntraClaims);
+
+impl FromRequestParts<AppState> for WriteAuthorizedUser {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let claims = authenticate(parts, &state.validator).await?;
+        require_role(&claims, state.validator.write_role())?;
+        Ok(Self(claims))
+    }
+}
+
+fn require_role(claims: &EntraClaims, role: &str) -> Result<(), ApiError> {
+    if !claims.has_role(role) {
+        return Err(ApiError::Forbidden(format!(
+            "the token does not contain the required role: {role}"
+        )));
+    }
+    Ok(())
 }
 
 async fn authenticate(parts: &Parts, validator: &JwtValidator) -> Result<EntraClaims, ApiError> {

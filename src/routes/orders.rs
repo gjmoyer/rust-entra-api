@@ -2,7 +2,10 @@ use axum::{Json, extract::Path, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::{auth::AuthorizedUser, error::ApiError};
+use crate::{
+    auth::{AuthorizedUser, WriteAuthorizedUser},
+    error::ApiError,
+};
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct Order {
@@ -105,11 +108,11 @@ pub async fn get_order(
         (status = 201, description = "Order created", body = Order),
         (status = 400, description = "Invalid request", body = crate::error::ProblemDetails),
         (status = 401, description = "Missing or invalid bearer token", body = crate::error::ProblemDetails),
-        (status = 403, description = "Token does not contain the required role", body = crate::error::ProblemDetails)
+        (status = 403, description = "Token does not contain the Api.Write role", body = crate::error::ProblemDetails)
     )
 )]
 pub async fn create_order(
-    _user: AuthorizedUser,
+    _user: WriteAuthorizedUser,
     Json(input): Json<CreateOrder>,
 ) -> Result<(StatusCode, Json<Order>), ApiError> {
     let customer = input.customer.trim();

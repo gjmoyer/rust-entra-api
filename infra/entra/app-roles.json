@@ -9,6 +9,14 @@
   },
   {
     "allowedMemberTypes": ["Application"],
+    "description": "Create sample orders.",
+    "displayName": "Write API",
+    "id": "cec6aa13-b82d-4e78-80c5-4ec52219c8ed",
+    "isEnabled": true,
+    "value": "Api.Write"
+  },
+  {
+    "allowedMemberTypes": ["Application"],
     "description": "Access the admin-only sample endpoint.",
     "displayName": "Admin API",
     "id": "5ae87da4-0825-49a6-bffe-2c04b756e4b8",
